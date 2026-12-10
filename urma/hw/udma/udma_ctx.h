@@ -23,6 +23,7 @@ struct udma_context {
 	struct device *ummu_dev;
 	struct mm_struct *mm;
 	struct udma_seg_tree *seg_tree;
+	struct list_head dmabuf_cleanup;
 	bool dtu_en;
 	uint32_t dtu_win_num;
 };

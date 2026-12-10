@@ -10,6 +10,17 @@
 
 #include "udma_dev.h"
 
+#define UDMA_DMABUF_SEG_ABI_V1 0x55424401U
+
+struct udma_context;
+struct udma_dmabuf_segment;
+
+struct udma_register_seg_dmabuf_ucmd {
+	u32 legacy_gpu;
+	s32 fd;
+	u64 offset;
+};
+
 /*
  * GPU pin state after a vendor provider returns.
  * handle:      vendor-opaque (MetaX mem_reg / NVIDIA wrapper)
@@ -47,6 +58,9 @@ struct udma_segment {
 	uint64_t vm_end;
 	//GPU兼容测试补丁: 仅 is_gpu_seg 时有效
 	struct udma_gpu_p2p_mem gpu;
+	struct udma_dmabuf_segment *dmabuf;
+	struct list_head dmabuf_cleanup;
+	bool dmabuf_registered;
 };
 
 static inline struct udma_segment *to_udma_seg(struct ubcore_target_seg *seg)
@@ -63,5 +77,13 @@ struct ubcore_target_seg *udma_import_seg(struct ubcore_device *dev,
 					  struct ubcore_udata *udata);
 int udma_unimport_seg(struct ubcore_target_seg *tseg);
 void udma_destroy_seg_tree_table(void);
+
+#if defined(CONFIG_UMMU_MATT_PHYS_SG) && IS_ENABLED(CONFIG_DMA_SHARED_BUFFER)
+int udma_dmabuf_register(struct udma_context *ctx, struct device *dev,
+			struct udma_segment *seg, u32 tid, int fd, u64 offset);
+int udma_dmabuf_unregister(struct udma_context *ctx, struct udma_segment *seg);
+bool udma_dmabuf_overlaps(struct udma_context *ctx, u64 addr, u64 len);
+void udma_dmabuf_cleanup_ctx(struct udma_context *ctx);
+#endif
 
 #endif /* __UDMA_SEGMENT_H__ */

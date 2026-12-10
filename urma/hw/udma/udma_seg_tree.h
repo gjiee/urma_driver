@@ -24,6 +24,7 @@ struct udma_seg_tree {
 	struct udma_seg_tree_node *root;
 	struct mutex lock;
 	refcount_t ctx_refcnt;
+	struct list_head dmabuf_segments;
 };
 
 struct udma_range_list_node {

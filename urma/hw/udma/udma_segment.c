@@ -484,6 +484,12 @@ static int udma_iommu_local_map(struct ubcore_device *ub_dev,
 	int ret;
 
 	mutex_lock(&ctx->seg_tree->lock);
+#if defined(CONFIG_UMMU_MATT_PHYS_SG) && IS_ENABLED(CONFIG_DMA_SHARED_BUFFER)
+	if (udma_dmabuf_overlaps(ctx, seg->addr, seg->length)) {
+		mutex_unlock(&ctx->seg_tree->lock);
+		return -EADDRINUSE;
+	}
+#endif
 	ret = udma_seg_range_occupy(ctx, seg, &pageList);
 	if (unlikely(ret)) {
 		mutex_unlock(&ctx->seg_tree->lock);
@@ -795,6 +801,57 @@ static void udma_gpu_matt_unmap_isolated(struct udma_context *ctx,
 	seg->gpu.matt_mapped = false;
 }
 
+static struct ubcore_target_seg *
+udma_register_dmabuf_seg(struct ubcore_device *ub_dev, struct ubcore_seg_cfg *cfg,
+			 struct ubcore_udata *udata)
+{
+#if defined(CONFIG_UMMU_MATT_PHYS_SG) && IS_ENABLED(CONFIG_DMA_SHARED_BUFFER)
+	struct udma_register_seg_dmabuf_ucmd command;
+	struct udma_context *ctx;
+	struct udma_segment *seg;
+	int ret;
+
+	static_assert(sizeof(struct udma_register_seg_dmabuf_ucmd) == 16);
+	static_assert(offsetof(struct udma_register_seg_dmabuf_ucmd, offset) == 8);
+
+	if (!udata->uctx || !udata->udrv_data->in_addr ||
+	    udma_check_seg_cfg(to_udma_dev(ub_dev), cfg) ||
+	    cfg->token_id->uctx != udata->uctx)
+		return ERR_PTR(-EINVAL);
+	if (copy_from_user(&command, u64_to_user_ptr(udata->udrv_data->in_addr),
+			   sizeof(command)))
+		return ERR_PTR(-EFAULT);
+	if (command.legacy_gpu)
+		return ERR_PTR(-EINVAL);
+
+	ctx = to_udma_context(udata->uctx);
+	seg = kzalloc(sizeof(*seg), GFP_KERNEL);
+	if (!seg)
+		return ERR_PTR(-ENOMEM);
+
+	udma_init_seg_cfg(seg, cfg);
+	seg->tid = to_udma_tid(cfg->token_id)->tid;
+	/* Keep a driver reference across failed rollback and the ubcore
+	 * pre-decrement in unregister. The user command holds the token
+	 * object while this registration is in progress.
+	 */
+	atomic_inc(&cfg->token_id->use_cnt);
+	ret = udma_dmabuf_register(ctx, ub_dev->dma_dev, seg, seg->tid,
+				   command.fd, command.offset);
+	if (ret) {
+		if (!seg->dmabuf) {
+			atomic_dec(&cfg->token_id->use_cnt);
+			kfree(seg);
+		}
+		return ERR_PTR(ret);
+	}
+	seg->dmabuf_registered = true;
+	return &seg->core_tseg;
+#else
+	return ERR_PTR(-EOPNOTSUPP);
+#endif
+}
+
 struct ubcore_target_seg *udma_register_seg(struct ubcore_device *ub_dev,
 					    struct ubcore_seg_cfg *cfg,
 					    struct ubcore_udata *udata)
@@ -811,6 +868,12 @@ struct ubcore_target_seg *udma_register_seg(struct ubcore_device *ub_dev,
 	 * ubcore_check_register_seg_para() 已经用未被修改的原始 flag 校验
 	 * 通过，这里打哪个 bit 都不会影响校验结果或用户可见的 seg.attr。
 	 */
+	if (udata && udata->udrv_data &&
+	    udata->udrv_data->in_len > sizeof(struct udma_register_seg_ucmd)) {
+		if (udata->udrv_data->in_len != sizeof(struct udma_register_seg_dmabuf_ucmd))
+			return ERR_PTR(-EINVAL);
+		return udma_register_dmabuf_seg(ub_dev, cfg, udata);
+	}
 	if (udma_seg_ucmd_is_gpu(udata))
 		cfg->flag.value |= UBCORE_REG_SEG_GPU_VA;
 
@@ -923,6 +986,21 @@ int udma_unregister_seg(struct ubcore_target_seg *ubcore_seg)
 	struct iommu_sva *ksva;
 	int ret;
 
+#if defined(CONFIG_UMMU_MATT_PHYS_SG) && IS_ENABLED(CONFIG_DMA_SHARED_BUFFER)
+	if (seg->dmabuf) {
+		ret = udma_dmabuf_unregister(to_udma_context(ubcore_seg->uctx), seg);
+		if (ret) {
+			/* ubcore decrements before calling the provider. A failed
+			 * explicit destroy keeps the handle for retry.
+			 */
+			atomic_inc(&ubcore_seg->token_id->use_cnt);
+			return ret;
+		}
+		atomic_dec(&ubcore_seg->token_id->use_cnt);
+		kfree(seg);
+		return 0;
+	}
+#endif
 	if (!seg->kernel_mode)
 		goto common_process;
 

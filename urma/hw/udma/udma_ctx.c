@@ -13,6 +13,7 @@
 #include "udma_cmd.h"
 #include "udma_seg_tree.h"
 #include "udma_ctx.h"
+#include "udma_segment.h"
 
 static int udma_init_ctx_resp(struct udma_dev *dev, struct ubcore_udrv_priv *udrv_data, bool dtu_en)
 {
@@ -49,6 +50,10 @@ static int udma_init_ctx_resp(struct udma_dev *dev, struct ubcore_udrv_priv *udr
 	resp.ccu_jetty_max_cnt = dev->caps.ccu_jetty.max_cnt;
 	resp.hugepage_enable = ubase_adev_prealloc_supported(dev->comdev.adev) & hugepage_enable;
 	resp.sva_sep_mode_en = dev->caps.sva_sep_mode_en;
+#if defined(CONFIG_UMMU_MATT_PHYS_SG) && IS_ENABLED(CONFIG_DMA_SHARED_BUFFER)
+	if (dev->caps.sva_sep_mode_en)
+		resp.rsv1 = UDMA_DMABUF_SEG_ABI_V1;
+#endif
 	resp.st64b_en = dev->caps.st64b_en;
 
 	byte = copy_to_user((void *)(uintptr_t)udrv_data->out_addr, &resp,
@@ -164,6 +169,7 @@ struct ubcore_ucontext *udma_alloc_ucontext(struct ubcore_device *ub_dev,
 	ctx->dev = dev;
 	ctx->mm = current->mm;
 	INIT_LIST_HEAD(&ctx->pgdir_list);
+	INIT_LIST_HEAD(&ctx->dmabuf_cleanup);
 	mutex_init(&ctx->pgdir_mutex);
 	INIT_LIST_HEAD(&ctx->hugepage_list);
 	mutex_init(&ctx->hugepage_lock);
@@ -201,6 +207,9 @@ int udma_free_ucontext(struct ubcore_ucontext *ucontext)
 
 	ctx = to_udma_context(ucontext);
 
+#if defined(CONFIG_UMMU_MATT_PHYS_SG) && IS_ENABLED(CONFIG_DMA_SHARED_BUFFER)
+	udma_dmabuf_cleanup_ctx(ctx);
+#endif
 	mutex_destroy(&ctx->pgdir_mutex);
 	udma_unset_dtu_va_info(udma_dev, ctx);
 	udma_put_usva_tid(udma_dev, ctx);

@@ -294,6 +294,7 @@ struct udma_seg_tree *udma_seg_tree_init(void)
 	}
 
 	mutex_init(&tree->lock);
+	INIT_LIST_HEAD(&tree->dmabuf_segments);
 	refcount_set(&tree->ctx_refcnt, 1);
 
 	return tree;
